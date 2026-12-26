@@ -1,26 +1,56 @@
-FROM gaow/base-notebook:1.0.0
+FROM scratch AS tutorials
+ADD https://github.com/cumc/handson-tutorials.git#main:contents /
 
-LABEL maintainer="Diana Cornejo <dmc2245@cumc.columbia.edu>"
-   
-USER root
+FROM debian:bookworm-slim
+LABEL description="Statistical fine-mapping"
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini libgomp1 libgfortran5 \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p /home/jovyan/.work
+COPY --from=mambaorg/micromamba:2.5.0 /bin/micromamba /usr/local/bin/
+RUN MAMBA_EXTRACT_THREADS=1 micromamba create -y -p /opt/env --override-channels --strict-channel-priority \
+        -c dnachun -c conda-forge -c bioconda \
+        python=3.12 jupyterlab=4.2.7 bash_kernel \
+        r-base=4.5 r-irkernel dnachun::r-susier=0.16.6 dnachun::r-mvsusier=0.3.0 \
+        dnachun::r-colocboost=1.0.9 r-coloc=5.2.3 r-ggplot2 r-cowplot \
+    && micromamba clean --all --yes
+ENV PATH=/opt/env/bin:/usr/local/bin:$PATH PYTHONWARNINGS=ignore FONTCONFIG_FILE=/opt/env/etc/fonts/fonts.conf
 
-RUN R --slave -e 'remotes::install_github("stephenslab/susieR")' 
-RUN R --slave -e 'install.packages("corrplot")'
+WORKDIR /home/jupyter
+RUN mkdir data output && chmod 777 /home/jupyter
+COPY --from=tutorials /finemapping/finemapping.ipynb /multivariate_finemapping/multivariate_finemapping_colocalization.ipynb ./
+COPY --from=tutorials /finemapping/LICENSE /usr/share/doc/finemapping/LICENSE
+RUN jupyter nbconvert --clear-output --inplace *.ipynb
 
-RUN curl -so /usr/local/bin/pull-tutorial.sh https://raw.githubusercontent.com/statgenetics/statgen-courses/master/src/pull-tutorial.sh
-RUN chmod a+x /usr/local/bin/pull-tutorial.sh
+COPY <<'CSS' /root/.jupyter/custom/custom.css
+.jp-Cell-outputArea { overflow-y: auto; max-height: 24em; }
+CSS
+COPY --chmod=755 <<'SH' /usr/local/bin/entrypoint.sh
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Add notebook startup hook
-# https://jupyter-docker-stacks.readthedocs.io/en/latest/using/common.html#startup-hooks
-RUN mkdir -p /usr/local/bin/start-notebook.d
-RUN echo "#!/bin/bash\n/usr/local/bin/pull-tutorial.sh finemap &" > /usr/local/bin/start-notebook.d/get-updates.sh
-RUN chmod a+x /usr/local/bin/start-notebook.d/get-updates.sh
-# Users can type in "get-data" command in bash when they run the tutorial the first time, to download the data.
-RUN echo "#!/bin/bash\n/usr/local/bin/pull-tutorial.sh finemap" > /usr/local/bin/get-data
-RUN chmod a+x /usr/local/bin/get-data
+PORT="${JUPYTER_PORT:-8888}"
+TOKEN="${JUPYTER_TOKEN:-$(python -c 'import secrets; print(secrets.token_hex(24))')}"
+LOG_FILE="/tmp/jupyterlab.log"
 
-RUN chown jovyan.users -R /home/jovyan
+cat <<EOF
 
-USER jovyan
+Jupyter Lab is ready. Open this URL in your browser:
+
+  http://127.0.0.1:${PORT}/lab?token=${TOKEN}
+
+Press Ctrl+C to stop the server.
+
+EOF
+exec jupyter lab --ip=0.0.0.0 --port="${PORT}" --no-browser --allow-root \
+    --ServerApp.root_dir=/home/jupyter --ServerApp.token="${TOKEN}" \
+    --IdentityProvider.token="${TOKEN}" --ServerApp.password="" \
+    --ServerApp.shutdown_no_activity_timeout=300 \
+    --ServerApp.log_level=CRITICAL --Application.log_level=CRITICAL \
+    --LanguageServerManager.autodetect=False \
+    --MappingKernelManager.default_kernel_name=ir --LabApp.custom_css=True \
+    > "${LOG_FILE}" 2>&1
+SH
+
+EXPOSE 8888
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/local/bin/entrypoint.sh"]

@@ -1,53 +1,57 @@
-FROM gaow/base-notebook:1.0.0
+FROM scratch AS tutorials
+ADD https://github.com/cumc/handson-tutorials.git#main:contents /
 
-MAINTAINER Guangyou Li <llxxhz55555@gmail.com>
+FROM debian:bookworm-slim
+LABEL description="Transcriptome-wide association studies"
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini libgomp1 libgfortran5 \
+    && rm -rf /var/lib/apt/lists/*
 
-USER root
+COPY --from=mambaorg/micromamba:2.5.0 /bin/micromamba /usr/local/bin/
+RUN MAMBA_EXTRACT_THREADS=1 micromamba create -y -p /opt/env --override-channels --strict-channel-priority \
+        -c dnachun -c conda-forge -c bioconda \
+        python=3.12 jupyterlab=4.2.7 bash_kernel \
+        r-base=4.5 r-irkernel dnachun::r-susier=0.16.6 dnachun::r-mvsusier=0.3.0 \
+        dnachun::r-pecotmr=0.9.9 dnachun::r-mr.mashr=0.3.44 r-glmnet r-quadprog r-qgg \
+    && micromamba clean --all --yes
+ENV PATH=/opt/env/bin:/usr/local/bin:$PATH PYTHONWARNINGS=ignore FONTCONFIG_FILE=/opt/env/etc/fonts/fonts.conf
 
-# PLINK
-RUN wget http://s3.amazonaws.com/plink1-assets/plink_linux_x86_64_20200616.zip && \
-    unzip plink_linux_x86_64_20200616.zip && mv plink /usr/local/bin &&  chmod +x /usr/local/bin/plink && rm -rf /tmp/*
+WORKDIR /home/jupyter
+RUN mkdir data output && chmod 777 /home/jupyter
+COPY --from=tutorials /twas/twas_test.ipynb ./
+COPY --from=tutorials /twas/LICENSE /usr/share/doc/twas/LICENSE
+RUN sed -i 's|](\.\./|](https://github.com/cumc/handson-tutorials/blob/main/contents/|g' twas_test.ipynb \
+    && jupyter nbconvert --clear-output --inplace *.ipynb
 
-# python 2
-RUN mkdir -p /opt/miniconda2 \
-    && wget https://repo.continuum.io/miniconda/Miniconda2-latest-Linux-x86_64.sh -O /tmp/miniconda.sh \
-    && bash /tmp/miniconda.sh -bfp /opt/miniconda2 \
-    && rm -rf /tmp/miniconda.sh 
+COPY <<'CSS' /root/.jupyter/custom/custom.css
+.jp-Cell-outputArea { overflow-y: auto; max-height: 24em; }
+CSS
+COPY --chmod=755 <<'SH' /usr/local/bin/entrypoint.sh
+#!/usr/bin/env bash
+set -euo pipefail
 
-RUN /opt/miniconda2/bin/pip install pyGWAS pandas scipy
+PORT="${JUPYTER_PORT:-8888}"
+TOKEN="${JUPYTER_TOKEN:-$(python -c 'import secrets; print(secrets.token_hex(24))')}"
+LOG_FILE="/tmp/jupyterlab.log"
 
-# MetaXcan
-#RUN pip install metaX
+cat <<EOF
 
-# R
-RUN R --slave -e "for (p in c('abind','data.table','tibble','modelr','purrr','RSQLite')) if (!(p %in% rownames(installed.packages()))) install.packages(p, repos = 'http://cran.rstudio.com')"
-RUN R --slave -e "install.packages(c('optparse','RColorBrewer', 'RcppEigen','glmnet','HDCI'))"
+Jupyter Lab is ready. Open this URL in your browser:
 
-# MR-JTI
-RUN wget -O /tmp/MR-JTI.zip "https://www.dropbox.com/sh/i9elg3m4wav4o5g/AAABdxZbVyBclbfa_1KKVftDa?dl=0" && \
-    unzip /tmp/MR-JTI.zip -x / -d /tmp/MR-JTI/ && \
-    mkdir -p /opt/MR_JTI && \
-    mv /tmp/MR-JTI/src/* /opt/MR_JTI && \
-    chown root.root -R /opt/MR_JTI && \
-    find /opt/MR_JTI -type d -exec chmod 775 {} \; && \
-    find /opt/MR_JTI -type f -exec chmod 664 {} \; && \
-    echo "#!/bin/bash\n/opt/miniconda2/bin/python /opt/MR_JTI/MetaXcan/software/MetaXcan.py $@" > /usr/local/bin/MetaXcan.py && \
-    chmod +x /usr/local/bin/MetaXcan.py && \
-    mkdir -p /home/jovyan/.work/ && \
-    mv /tmp/MR-JTI/data /home/jovyan/.work/ && \
-    rm -rf /tmp/*
+  http://127.0.0.1:${PORT}/lab?token=${TOKEN}
 
-# JupyterLab setup 
-RUN curl -sSo /usr/local/bin/pull-tutorial.sh https://raw.githubusercontent.com/statgenetics/statgen-courses/master/src/pull-tutorial.sh
-RUN chmod a+x /usr/local/bin/pull-tutorial.sh
-# https://jupyter-docker-stacks.readthedocs.io/en/latest/using/common.html#startup-hooks
-RUN mkdir -p /usr/local/bin/start-notebook.d
-RUN echo "#!/bin/bash\n/usr/local/bin/pull-tutorial.sh twas &" > /usr/local/bin/start-notebook.d/get-updates.sh
-RUN chmod a+x /usr/local/bin/start-notebook.d/get-updates.sh
-# Users can type in "get-data" command in bash when they run the tutorial the first time.
-RUN echo "#!/bin/bash\n/usr/local/bin/pull-tutorial.sh twas" > /usr/local/bin/get-data
-RUN chmod a+x /usr/local/bin/get-data
+Press Ctrl+C to stop the server.
 
-RUN chown jovyan.users -R /home/jovyan
+EOF
+exec jupyter lab --ip=0.0.0.0 --port="${PORT}" --no-browser --allow-root \
+    --ServerApp.root_dir=/home/jupyter --ServerApp.token="${TOKEN}" \
+    --IdentityProvider.token="${TOKEN}" --ServerApp.password="" \
+    --ServerApp.shutdown_no_activity_timeout=300 \
+    --ServerApp.log_level=CRITICAL --Application.log_level=CRITICAL \
+    --LanguageServerManager.autodetect=False \
+    --MappingKernelManager.default_kernel_name=ir --LabApp.custom_css=True \
+    > "${LOG_FILE}" 2>&1
+SH
 
-USER jovyan
+EXPOSE 8888
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/local/bin/entrypoint.sh"]
