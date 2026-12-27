@@ -11,7 +11,7 @@ RUN MAMBA_EXTRACT_THREADS=1 micromamba create -y -p /opt/env --override-channels
         -c dnachun -c conda-forge -c bioconda \
         python=3.12 jupyterlab=4.2.7 bash_kernel \
         r-base=4.5 r-irkernel dnachun::r-susier=0.16.6 dnachun::r-mvsusier=0.3.0 \
-        dnachun::r-pecotmr=0.9.9 dnachun::r-mr.mashr=0.3.44 r-glmnet r-quadprog r-qgg \
+        dnachun::r-pecotmr=0.10.0 dnachun::r-mr.mashr=0.3.44 r-glmnet r-quadprog r-qgg \
     && micromamba clean --all --yes
 ENV PATH=/opt/env/bin:/usr/local/bin:$PATH PYTHONWARNINGS=ignore FONTCONFIG_FILE=/opt/env/etc/fonts/fonts.conf
 
